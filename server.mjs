@@ -3,8 +3,9 @@ import { readdir, readFile, writeFile, rename, rm, stat } from 'node:fs/promises
 import { createServer } from 'node:http';
 import { join, resolve } from 'node:path';
 import {
-  agentName, ApiError, applySettings, deviceChallenge, efforts, loginArgs, minimumCliVersion, parseCatalog,
-  parseCompletion, parseVersion, parseWhoami, prepareProfile, providerError, publicTurnEvent, runCli, versionAtLeast,
+  agentName, ApiError, applySettings, deviceChallenge, efforts, loginArgs, loginEnv, minimumCliVersion, normalizeAuth,
+  parseCatalog, parseCompletion, parseVersion, parseWhoami, prepareProfile, providerError, publicTurnEvent, runCli,
+  versionAtLeast,
 } from './kiro.mjs';
 
 const hash = (content) => createHash('sha256').update(content).digest();
@@ -23,30 +24,23 @@ if (!Number.isInteger(port) || port < 0 || port > 65535
   throw new Error('Invalid API configuration');
 }
 
-const methods = new Set(['builder-id', 'identity-center', 'kiro-sso', 'google', 'github', 'api-key']);
 const configuration = JSON.parse(await readFile(profilesPath, 'utf8'));
 if (!Array.isArray(configuration) || !configuration.length) throw new Error('Configure at least one profile');
 const profiles = [];
 for (const entry of configuration) {
-  const { id, tokenEnv, auth } = entry ?? {};
-  if (!accountPattern.test(id ?? '') || !envPattern.test(tokenEnv ?? '') || !methods.has(auth?.method)
+  const { id, tokenEnv } = entry ?? {};
+  if (!accountPattern.test(id ?? '') || !envPattern.test(tokenEnv ?? '')
       || profiles.some((profile) => profile.id === id)) throw new Error('Invalid profile setup');
+  let auth;
+  try { auth = normalizeAuth(entry.auth, { allowApiKey: true }); } catch {
+    throw new Error('Invalid login configuration for profile ' + id);
+  }
   const token = process.env[tokenEnv];
   if (!token || !/^[A-Za-z0-9._~-]{32,256}$/.test(token)) throw new Error('Invalid API access token');
   const digest = hash(token);
   if (profiles.some((profile) => timingSafeEqual(profile.digest, digest))) throw new Error('Use a unique access token per profile');
-  if (auth.method === 'api-key' && (!envPattern.test(auth.keyEnv ?? '') || !process.env[auth.keyEnv]?.trim()
-      || process.env[auth.keyEnv] === token)) throw new Error('Invalid Kiro API key setup');
-  if (auth.method === 'identity-center' || auth.method === 'kiro-sso') {
-    let start;
-    try { start = new URL(auth.startUrl); } catch { throw new Error('Invalid organization start URL'); }
-    const invalidMethodSettings = auth.method === 'identity-center'
-      ? !/^[a-z]{2}(?:-[a-z0-9]+)+-\d+$/.test(auth.region ?? '')
-      : start.hostname !== 'kiro.dev' || !/^\/start\/K-[a-z0-9_-]+\/?$/i.test(start.pathname);
-    if (start.protocol !== 'https:' || start.username || start.password || start.port || start.hash || start.search
-        || invalidMethodSettings) {
-      throw new Error('Invalid organization login configuration');
-    }
+  if (auth.method === 'api-key' && (!process.env[auth.keyEnv]?.trim() || process.env[auth.keyEnv] === token)) {
+    throw new Error('Invalid Kiro API key setup');
   }
   profiles.push(await prepareProfile(root, { id, digest, auth }, { turnTimeoutMs: turnTimeout }));
 }
@@ -96,11 +90,10 @@ function authorized(req) {
   return profile;
 }
 
-async function readInput(req) {
+async function readJson(req, size = 128 * 1024) {
   if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] ?? '')) {
     throw new ApiError(415, 'expected_json');
   }
-  const size = 128 * 1024;
   if (Number(req.headers['content-length']) > size) throw new ApiError(413, 'input_too_large');
   const buffers = [];
   let bytes = 0;
@@ -111,6 +104,28 @@ async function readInput(req) {
   }
   let data;
   try { data = JSON.parse(Buffer.concat(buffers)); } catch { throw new ApiError(400, 'invalid_json'); }
+  return data;
+}
+
+const hasBody = (req) => Number(req.headers['content-length'] ?? 0) > 0 || req.headers['transfer-encoding'] !== undefined;
+
+// POST /v1/auth/device may carry a login choice for this attempt; without a body the profile's configured login is used.
+async function readLogin(req, profile) {
+  if (!hasBody(req)) return profile.auth;
+  const data = await readJson(req, 4096);
+  if (!data || Object.getPrototypeOf(data) !== Object.prototype
+      || Object.keys(data).some((key) => !['method', 'start_url', 'region', 'email', 'portal_url'].includes(key))) {
+    throw new ApiError(400, 'invalid_login');
+  }
+  if (!Object.keys(data).length) return profile.auth;
+  // Device hosts stay under administrator control in profiles.json.
+  const auth = normalizeAuth(data);
+  if (profile.auth.deviceHosts) auth.deviceHosts = profile.auth.deviceHosts;
+  return auth;
+}
+
+async function readInput(req) {
+  const data = await readJson(req);
   if (!data || Object.getPrototypeOf(data) !== Object.prototype
       || Object.keys(data).some((key) => !['prompt', 'model', 'session_id', 'effort'].includes(key))
       || typeof data.prompt !== 'string' || !data.prompt.trim() || data.prompt.includes('\0')
@@ -217,7 +232,7 @@ async function whoami(profile, signal) {
 
 function authState(profile, identity) {
   const state = { account: profile.id, method: profile.auth.method, status: identity.status };
-  if (identity.credential) state.credential = identity.credential;
+  for (const key of ['credential', 'account_type', 'start_url', 'region']) if (identity[key]) state[key] = identity[key];
   // Headless runs prefer a stored login over KIRO_API_KEY, so the configured key would be ignored.
   if (profile.auth.method === 'api-key' && identity.credential === 'stored_login') {
     state.warning = 'stored_login_overrides_api_key';
@@ -225,28 +240,31 @@ function authState(profile, identity) {
   return state;
 }
 
-function startLogin(profile) {
+function startLogin(profile, auth = profile.auth) {
   if (profile.auth.method === 'api-key') throw new ApiError(409, 'profile_uses_api_key');
   if (profile.login?.status === 'pending') return publicLogin(profile.login);
   available(profile);
-  const login = { status: 'pending', abort: new AbortController(), challenge: {} };
+  const explicit = auth !== profile.auth;
+  const login = { status: 'pending', method: auth.method, abort: new AbortController(), challenge: {} };
   profile.login = login;
   profile.catalog = undefined;
   void operate(profile, async () => {
     try {
       if ((await whoami(profile, login.abort.signal)).status === 'signed_in') {
+        // A different account or method needs DELETE /v1/auth first, as kiro-cli login does.
+        if (explicit) throw new ApiError(409, 'already_signed_in');
         login.status = 'signed_in';
         return;
       }
-      const result = await runCli(cli, profile, loginArgs(profile.auth), {
+      const result = await runCli(cli, { ...profile, env: loginEnv(profile.env, auth) }, loginArgs(auth), {
         signal: login.abort.signal,
         timeoutMs: 600_000,
         onOutput: (output) => {
-          Object.assign(login.challenge, deviceChallenge(output));
+          Object.assign(login.challenge, deviceChallenge(output, auth));
           return !(login.challenge.verification_url && login.challenge.user_code);
         },
       });
-      if (result.code !== 0) throw providerError(result);
+      if (result.code !== 0) throw loginError(result);
       const { status } = await whoami(profile, login.abort.signal);
       if (status !== 'signed_in') throw new ApiError(502, 'kiro_login_unconfirmed');
       login.status = status;
@@ -260,9 +278,24 @@ function startLogin(profile) {
   return publicLogin(login);
 }
 
+function loginError(result) {
+  const output = result.stdout + '\n' + result.stderr;
+  if (/already (?:logged|signed) in/i.test(output)) return new ApiError(409, 'already_signed_in');
+  if (/not enabled for device sign-in|does not offer device sign-in|device flow.{0,80}(?:disabled|turned off|not allowed)/i.test(output)) {
+    return new ApiError(422, 'device_login_not_supported');
+  }
+  if (/no organization sign-in was found|organization.{0,40}not found/i.test(output)) {
+    return new ApiError(404, 'organization_not_found');
+  }
+  if (/no (?:available )?(?:kiro )?profiles?|profile.{0,40}not available/i.test(output)) {
+    return new ApiError(422, 'no_profile_available');
+  }
+  return providerError(result);
+}
+
 function publicLogin(login) {
   if (!login) return { status: 'idle' };
-  return { status: login.status, ...login.challenge, error: login.error };
+  return { status: login.status, method: login.method, ...login.challenge, error: login.error };
 }
 
 const server = createServer({ requestTimeout: 20_000, headersTimeout: 10_000, maxHeaderSize: 8192 }, async (req, res) => {
@@ -309,7 +342,7 @@ const server = createServer({ requestTimeout: 20_000, headersTimeout: 10_000, ma
       return send(res, 200, { status: 'signed_out' });
     }
     if (path === '/v1/auth/device') {
-      if (method === 'POST') return send(res, 202, startLogin(profile));
+      if (method === 'POST') return send(res, 202, startLogin(profile, await readLogin(req, profile)));
       if (method === 'GET') return send(res, 200, publicLogin(profile.login));
       if (method === 'DELETE') {
         if (profile.login?.status === 'pending') profile.login.abort.abort();

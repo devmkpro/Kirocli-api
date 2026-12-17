@@ -10,6 +10,30 @@ import { fileURLToPath } from 'node:url';
 
 const tokens = { alpha: 'a'.repeat(40), beta: 'b'.repeat(40) };
 
+test('login helpers parse real CLI output and validate every login method', async () => {
+  const { deviceChallenge, loginArgs, normalizeAuth, parseWhoami } = await import('../kiro.mjs');
+  const whoami = parseWhoami({ code: 0, stderr: '', stdout: '{"accountType":"IamIdentityCenter","startUrl":"https://d-90667f942d.awsapps.com/start","region":"us-east-1","email":"x@example.com"}\n\nProfile:\nKiroProfile-us-east-1\n' });
+  assert.deepEqual(whoami, { status: 'signed_in', credential: 'stored_login', account_type: 'IamIdentityCenter',
+    start_url: 'https://d-90667f942d.awsapps.com/start', region: 'us-east-1' });
+  assert.deepEqual(parseWhoami({ code: 1, stderr: '', stdout: '{"account":null}\n' }), { status: 'signed_out' });
+
+  assert.deepEqual(loginArgs(normalizeAuth({ method: 'identity-center', startUrl: 'https://start.us-gov-home.awsapps.com/directory/d-1234567890', region: 'us-gov-west-1' })),
+    ['login', '--use-device-flow', '--license', 'pro', '--identity-provider', 'https://start.us-gov-home.awsapps.com/directory/d-1234567890', '--region', 'us-gov-west-1']);
+  assert.deepEqual(loginArgs(normalizeAuth({ method: 'external-idp', email: 'dev@hubbi.com.br' })),
+    ['login', '--use-device-flow', '--identity-provider', 'dev@hubbi.com.br']);
+  assert.deepEqual(loginArgs(normalizeAuth({ method: 'google' })), ['login', '--use-device-flow', '--social', 'google']);
+  assert.throws(() => normalizeAuth({ method: 'api-key', keyEnv: 'KEY' }), /invalid_login/);
+  assert.deepEqual(normalizeAuth({ method: 'api-key', keyEnv: 'KEY' }, { allowApiKey: true }), { method: 'api-key', keyEnv: 'KEY' });
+  assert.throws(() => normalizeAuth({ method: 'external-idp', email: 'a@b.co', deviceHosts: ['bad host'] }), /invalid_login/);
+
+  const okta = 'Open https://hubbi.okta.com/activate and enter the code displayed below.\nUser code: QWERTYUI';
+  assert.deepEqual(deviceChallenge(okta), { verification_url: 'https://hubbi.okta.com/activate', user_code: 'QWERTYUI' });
+  const custom = 'Open https://sso.hubbi.com.br/device/activate and enter the code: WXYZ-1234';
+  assert.deepEqual(deviceChallenge(custom), {});
+  assert.deepEqual(deviceChallenge(custom, { deviceHosts: ['sso.hubbi.com.br'] }),
+    { verification_url: 'https://sso.hubbi.com.br/device/activate', user_code: 'WXYZ-1234' });
+});
+
 async function until(read, expected) {
   const deadline = Date.now() + 2500;
   do {
@@ -20,7 +44,7 @@ async function until(read, expected) {
   assert.fail('Expected API state did not arrive');
 }
 
-test('HTTP API isolates accounts, runs turns, resumes after restart and supports device login', { timeout: 20_000 }, async () => {
+test('HTTP API isolates accounts, runs turns, resumes after restart and supports device login', { timeout: 45_000 }, async () => {
   const store = await mkdtemp(join(tmpdir(), 'kiro-api-test-'));
   const fixture = join(store, 'kiro-cli');
   const config = join(store, 'profiles.json');
@@ -88,7 +112,64 @@ test('HTTP API isolates accounts, runs turns, resumes after restart and supports
     assert.equal(loggedIn.body.user_code, undefined);
     assert.equal((await api('/v1/auth', 'beta')).body.status, 'signed_out');
     assert.deepEqual((await api('/v1/auth', 'alpha')).body,
-      { account: 'alpha', method: 'builder-id', status: 'signed_in', credential: 'stored_login' });
+      { account: 'alpha', method: 'builder-id', status: 'signed_in', credential: 'stored_login', account_type: 'BuilderId' });
+    assert.deepEqual(JSON.parse(await readFile(join(state, 'alpha', 'home', 'login-args'), 'utf8')),
+      ['login', '--use-device-flow', '--license', 'free']);
+
+    // Login choices sent in the request body.
+    const loginArgs = async () => JSON.parse(await readFile(join(state, 'beta', 'home', 'login-args'), 'utf8'));
+    for (const body of [
+      { method: 'identity-center', start_url: 'http://hubbi.awsapps.com/start', region: 'us-east-1' },
+      { method: 'identity-center', start_url: 'https://hubbi.awsapps.com/start' },
+      { method: 'kiro-sso', start_url: 'https://evil.example/start/K-abc' },
+      { method: 'external-idp', email: 'not-an-email' },
+      { method: 'api-key' },
+      { method: 'github', region: 'us-east-1' },
+      { method: 'google', cwd: '/tmp' },
+    ]) {
+      assert.deepEqual((await api('/v1/auth/device', 'beta', 'POST', body)).body, { error: 'invalid_login' }, JSON.stringify(body));
+    }
+    const custom = await api('/v1/auth/device', 'beta', 'POST',
+      { method: 'identity-center', start_url: 'https://hubbi.awsapps.com/start/#/', region: 'sa-east-1' });
+    assert.equal(custom.status, 202);
+    assert.equal(custom.body.method, 'identity-center');
+    await until(() => api('/v1/auth/device', 'beta'), (res) => res.body.user_code === 'ABCD-EFGH');
+    assert.deepEqual(await loginArgs(), ['login', '--use-device-flow', '--license', 'pro',
+      '--identity-provider', 'https://hubbi.awsapps.com/start/', '--region', 'sa-east-1']);
+    assert.equal((await api('/v1/auth/device', 'beta', 'DELETE')).status, 202);
+    await until(() => api('/v1/auth/device', 'beta'), (res) => res.body.status === 'cancelled');
+
+    assert.equal((await api('/v1/auth/device', 'beta', 'POST', { method: 'kiro-sso', start_url: 'kiro.dev/start/K-hubbi' })).status, 202);
+    await until(() => api('/v1/auth/device', 'beta'), (res) => res.body.user_code);
+    assert.deepEqual(await loginArgs(), ['login', '--use-device-flow', '--identity-provider', 'https://kiro.dev/start/K-hubbi']);
+    await api('/v1/auth/device', 'beta', 'DELETE');
+    await until(() => api('/v1/auth/device', 'beta'), (res) => res.body.status === 'cancelled');
+
+    assert.equal((await api('/v1/auth/device', 'beta', 'POST', { method: 'github' })).status, 202);
+    await until(() => api('/v1/auth/device', 'beta'), (res) => res.body.user_code);
+    assert.deepEqual(await loginArgs(), ['login', '--use-device-flow', '--social', 'github']);
+    await api('/v1/auth/device', 'beta', 'DELETE');
+    await until(() => api('/v1/auth/device', 'beta'), (res) => res.body.status === 'cancelled');
+
+    assert.equal((await api('/v1/auth/device', 'beta', 'POST', { method: 'external-idp', email: 'missing@example.com' })).status, 202);
+    assert.equal((await until(() => api('/v1/auth/device', 'beta'), (res) => res.body.status === 'failed')).body.error,
+      'organization_not_found');
+
+    assert.equal((await api('/v1/auth/device', 'beta', 'POST', {
+      method: 'external-idp', email: 'dev@hubbi.com.br', region: 'us-east-1', portal_url: 'https://portal.hubbi.com.br',
+    })).status, 202);
+    const entra = await until(() => api('/v1/auth/device', 'beta'), (res) => res.body.user_code);
+    assert.equal(entra.body.verification_url, 'https://microsoft.com/devicelogin');
+    assert.equal(entra.body.user_code, 'GZ3XKJ9QB');
+    assert.deepEqual(await loginArgs(), ['login', '--use-device-flow', '--identity-provider', 'dev@hubbi.com.br', '--region', 'us-east-1']);
+    assert.equal(await readFile(join(state, 'beta', 'home', 'login-portal'), 'utf8'), 'https://portal.hubbi.com.br/');
+    await writeFile(join(state, 'beta', 'home', 'complete'), '');
+    await until(() => api('/v1/auth/device', 'beta'), (res) => res.body.status === 'signed_in');
+    assert.equal((await api('/v1/auth', 'beta')).body.account_type, 'ExternalIdp');
+    assert.equal((await api('/v1/auth/device', 'beta', 'POST', { method: 'builder-id' })).status, 202);
+    assert.equal((await until(() => api('/v1/auth/device', 'beta'), (res) => res.body.status === 'failed')).body.error,
+      'already_signed_in');
+    assert.equal((await api('/v1/auth', 'beta', 'DELETE')).body.status, 'signed_out');
     for (const key of ['chat.enableKnowledge', 'chat.enableCodeIntelligence', 'chat.enableAutoBackground', 'chat.enableWorkflows']) {
       assert.equal(await readFile(join(state, 'beta', 'home', 'settings-' + key), 'utf8'), 'false');
     }

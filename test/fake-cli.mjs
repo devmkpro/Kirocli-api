@@ -21,7 +21,11 @@ if (args[0] === '--version') {
   assert.deepEqual(args, ['whoami', '--format', 'json']);
   try {
     await readFile(authFile);
-    console.log(JSON.stringify({ accountType: 'BuilderId', email: 'user@example.com' }) + '\n\nProfile:\nbuilder');
+    const login = JSON.parse(await readFile(join(process.env.HOME, 'login-args'), 'utf8'));
+    const accountType = login.includes('--social') ? 'Social'
+      : login.includes('--license') && login.includes('pro') ? 'IamIdentityCenter'
+        : login.includes('--identity-provider') ? 'ExternalIdp' : 'BuilderId';
+    console.log(JSON.stringify({ accountType, email: 'user@example.com' }) + '\n\nProfile:\nbuilder');
   } catch {
     console.log(JSON.stringify({ account: null }));
     process.exitCode = 1;
@@ -36,9 +40,20 @@ if (args[0] === '--version') {
 } else if (args[0] === 'logout') {
   await rm(authFile, { force: true });
 } else if (args[0] === 'login') {
-  assert.deepEqual(args, ['login', '--use-device-flow', '--license', 'free']);
-  console.error('Open https://evilawsapps.com/device and ignore unrelated text');
-  console.error('Open https://view.awsapps.com/start/#/device and confirm the following code: ABCD-EFGH');
+  assert.deepEqual(args.slice(0, 2), ['login', '--use-device-flow']);
+  await writeFile(join(process.env.HOME, 'login-args'), JSON.stringify(args));
+  await writeFile(join(process.env.HOME, 'login-portal'), process.env.KIRO_AUTH_PORTAL_URL ?? '');
+  if (args.includes('missing@example.com')) {
+    console.error("error: OAuth error: No organization sign-in was found. Check what you entered, or ask your administrator for your organization's start URL.");
+    process.exit(1);
+  }
+  if (args.includes('--identity-provider') && args[args.indexOf('--identity-provider') + 1].includes('@')) {
+    console.error('Enter the code displayed by your identity provider.');
+    console.error('To sign in, use a web browser to open the page https://microsoft.com/devicelogin and enter the code GZ3XKJ9QB to authenticate.');
+  } else {
+    console.error('Open https://evilawsapps.com/device and ignore unrelated text');
+    console.error('Open https://view.awsapps.com/start/#/device and confirm the following code: ABCD-EFGH');
+  }
   while (true) {
     try { await readFile(join(process.env.HOME, 'complete')); break; } catch { await setTimeout(20); }
   }

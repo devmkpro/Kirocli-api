@@ -8,16 +8,33 @@ O CodeBrain consulta o catálogo com `kiro-cli chat --list-models --format json`
 
 Requer Linux, Node.js 22+ e Kiro CLI 3.11+. Instale o CLI com a [distribuição oficial](https://kiro.dev/downloads/) e confirme a versão com `kiro-cli --version`. O serviço Node usa apenas a biblioteca padrão.
 
-Use `profiles.example.json` como base para `profiles.json` e mantenha só os perfis que deseja ativar. Defina um token de acesso distinto para cada perfil. Para gerar um token, use `openssl rand -hex 32`. O nome em `tokenEnv` indica onde o serviço deve buscar esse token. Use uma conta por perfil. Para trocar de identidade, crie um perfil próprio para a outra conta.
+Use `profiles.example.json` como base para `profiles.json` e mantenha só os perfis que deseja ativar. Defina um token de acesso distinto para cada perfil. Para gerar um token, use `openssl rand -hex 32`. O nome em `tokenEnv` indica onde o serviço deve buscar esse token. Use uma conta por perfil. Para trocar de identidade, crie um perfil próprio para a outra conta ou execute `DELETE /v1/auth` e entre com outro login.
 
-| Método | Configuração |
-| --- | --- |
-| AWS IAM Identity Center | `identity-center`, com a URL inicial do portal e a região da instância do Identity Center. A região do portal pode ser diferente da região do VPS. |
-| Kiro padrão | `builder-id`, `google` ou `github`. |
-| Organização pelo Kiro | `kiro-sso`, com a URL `https://kiro.dev/start/K-…` fornecida pela organização. |
-| Chave de API do Kiro | `api-key`, com o nome da variável em `keyEnv`. Depende de um plano que ofereça chaves e da política da organização. |
+| Opção na tela do Kiro | `method` | Campos |
+| --- | --- | --- |
+| Google | `google` | Nenhum. |
+| GitHub | `github` | Nenhum. |
+| Builder ID | `builder-id` | Nenhum. |
+| Your organization: AWS IAM Identity Center | `identity-center` | `startUrl` e `region`. Aceita qualquer URL inicial do portal, inclusive um alias personalizado (`https://minha-empresa.awsapps.com/start`) e GovCloud (`https://start.us-gov-home.awsapps.com/directory/d-…`, com `us-gov-west-1`). A região é a da instância do Identity Center e pode ser diferente da região do VPS. |
+| Your organization: provedor externo pela URL do Kiro | `kiro-sso` | `startUrl` no formato `https://kiro.dev/start/K-…`. A região vem na própria URL. |
+| Your organization: provedor externo pelo e-mail (Okta, Microsoft Entra ID) | `external-idp` | `email` de trabalho. `region` é opcional. `portalUrl` é opcional e aponta para um portal de login personalizado (`KIRO_AUTH_PORTAL_URL`). Nesse caso, informe `region`, a menos que o administrador já a tenha configurado. Requer Kiro CLI 3.11.0+ e login por dispositivo habilitado no app Kiro do provedor. |
+| Chave de API do Kiro | `api-key` | `keyEnv` com o nome da variável. Só em `profiles.json`. Depende de um plano que ofereça chaves e da política da organização. |
+
+A página de login de um provedor externo vem do próprio provedor. A API mostra links de AWS, Kiro, GitHub, Google, Microsoft, Okta, OneLogin, Ping e Auth0. Para um domínio próprio, liste os hosts em `deviceHosts` no perfil, por exemplo `["sso.minha-empresa.com"]`. O host de `portalUrl` já fica liberado.
 
 O CLI executa a autenticação e guarda as credenciais no diretório de estado do perfil. A senha e o nome de usuário são informados na página do provedor. O código de dispositivo vale até a conclusão, cancelamento ou expiração do login. Consulte os métodos na [documentação de autenticação](https://kiro.dev/docs/getting-started/authentication/).
+
+### Escolher o login na requisição
+
+`POST /v1/auth/device` sem corpo usa o login configurado no perfil. Para entrar com outro método ou outra URL, por exemplo uma conta AWS com link personalizado, envie o JSON com os mesmos campos em snake_case: `method`, `start_url`, `region`, `email` e `portal_url`.
+
+```bash
+curl -sS -X POST http://127.0.0.1:8080/v1/auth/device \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  --data '{"method":"identity-center","start_url":"https://minha-empresa.awsapps.com/start","region":"us-east-1"}'
+```
+
+Se o perfil já estiver conectado, a tentativa termina com `already_signed_in`. Execute `DELETE /v1/auth` antes. Outros erros possíveis em `GET /v1/auth/device` são `organization_not_found`, `device_login_not_supported` e `no_profile_available`. `GET /v1/auth` informa `account_type`, `start_url` e `region` da conta conectada, quando o CLI os fornece.
 
 Para executar localmente em Linux ou WSL, exporte as variáveis dos perfis e execute `npm start`. O endereço padrão é `127.0.0.1:8080`. Use `npm test` no Linux para executar os testes HTTP com um CLI simulado.
 
@@ -33,7 +50,7 @@ Passe `Authorization: Bearer $TOKEN` nas rotas `/v1/*`. O token identifica o per
 | --- | --- |
 | `GET /healthz` | Verifica se o processo HTTP está online. |
 | `GET /v1/auth` | Consulta o estado de login pelo CLI. `credential` indica `stored_login` ou `api_key`. Em perfil `api-key`, `warning: stored_login_overrides_api_key` avisa que um login salvo tem prioridade sobre a chave. |
-| `POST /v1/auth/device` | Inicia o login no dispositivo. |
+| `POST /v1/auth/device` | Inicia o login no dispositivo. Sem corpo, usa o login do perfil. Com corpo JSON, usa o método e a URL enviados (veja [Escolher o login na requisição](#escolher-o-login-na-requisição)). |
 | `GET /v1/auth/device` | Consulta o progresso. Se disponíveis, retorna `verification_url` e `user_code`. Abra a página e conclua o login. |
 | `DELETE /v1/auth/device` | Cancela uma tentativa de login em andamento. |
 | `DELETE /v1/auth` | Encerra a sessão de login desse perfil para permitir nova autenticação. |

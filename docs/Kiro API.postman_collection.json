@@ -38,7 +38,145 @@
       "request": {
         "method": "POST",
         "url": "{{base_url}}/v1/auth/device",
-        "description": "Inicia um login pelo navegador para o perfil escolhido. Esta requisição não tem corpo."
+        "description": "Inicia o login com o método configurado no perfil. Esta requisição não tem corpo. Para escolher outro método ou link, use uma das requisições Login abaixo."
+      }
+    },
+    {
+      "name": "Login: AWS IAM Identity Center (link personalizado)",
+      "request": {
+        "method": "POST",
+        "url": "{{base_url}}/v1/auth/device",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "description": "Conta AWS da organização. start_url aceita o alias personalizado do portal (https://<alias>.awsapps.com/start) ou a URL de GovCloud. region é a região da instância do Identity Center. Depois rode Consultar link e código. Se o perfil já estiver conectado, rode Sair da conta do perfil antes.",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"method\": \"identity-center\",\n  \"start_url\": \"{{start_url}}\",\n  \"region\": \"{{region}}\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "Login: organização pela URL do Kiro",
+      "request": {
+        "method": "POST",
+        "url": "{{base_url}}/v1/auth/device",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "description": "Provedor externo da organização pela URL https://kiro.dev/start/K-… fornecida pelo administrador. Depois rode Consultar link e código. Se o perfil já estiver conectado, rode Sair da conta do perfil antes.",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"method\": \"kiro-sso\",\n  \"start_url\": \"{{kiro_start_url}}\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "Login: organização pelo e-mail (Okta, Entra ID)",
+      "request": {
+        "method": "POST",
+        "url": "{{base_url}}/v1/auth/device",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "description": "Provedor externo encontrado pelo e-mail de trabalho. Pode incluir region e portal_url para um portal personalizado. Depois rode Consultar link e código. Se o perfil já estiver conectado, rode Sair da conta do perfil antes.",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"method\": \"external-idp\",\n  \"email\": \"{{email}}\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "Login: Builder ID",
+      "request": {
+        "method": "POST",
+        "url": "{{base_url}}/v1/auth/device",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "description": "AWS Builder ID. Depois rode Consultar link e código. Se o perfil já estiver conectado, rode Sair da conta do perfil antes.",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"method\": \"builder-id\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "Login: Google",
+      "request": {
+        "method": "POST",
+        "url": "{{base_url}}/v1/auth/device",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "description": "Conta Google. Depois rode Consultar link e código. Se o perfil já estiver conectado, rode Sair da conta do perfil antes.",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"method\": \"google\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "Login: GitHub",
+      "request": {
+        "method": "POST",
+        "url": "{{base_url}}/v1/auth/device",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "description": "Conta GitHub. Depois rode Consultar link e código. Se o perfil já estiver conectado, rode Sair da conta do perfil antes.",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"method\": \"github\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
       }
     },
     {
@@ -217,6 +355,24 @@
         "url": "{{base_url}}/v1/sessions/{{session_id}}",
         "description": "Apaga a conversa no Kiro CLI e o registro local da sessão em session_id. A exclusão não pode ser desfeita."
       }
+    }
+  ],
+  "variable": [
+    {
+      "key": "start_url",
+      "value": "https://minha-empresa.awsapps.com/start"
+    },
+    {
+      "key": "region",
+      "value": "us-east-1"
+    },
+    {
+      "key": "kiro_start_url",
+      "value": "https://kiro.dev/start/K-exemplo"
+    },
+    {
+      "key": "email",
+      "value": "voce@minha-empresa.com"
     }
   ]
 }

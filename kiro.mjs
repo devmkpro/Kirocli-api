@@ -139,26 +139,102 @@ export async function runCli(command, profile, args, { input, timeoutMs = 20_000
   });
 }
 
+export const loginMethods = new Set(['builder-id', 'google', 'github', 'identity-center', 'kiro-sso', 'external-idp']);
+const regionPattern = /^[a-z]{2}(?:-[a-z0-9]+)+-\d+$/;
+const hostPattern = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+const emailPattern = /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
+// Hosts that may show a device-login page: AWS, Kiro, the social providers and the common external identity providers.
+const deviceHostPattern = /(?:^|\.)(?:signin\.aws|aws\.amazon\.com|awsapps\.com|amazonaws\.com|amazonaws-us-gov\.com|kiro\.dev|github\.com|google\.com|microsoft\.com|microsoftonline\.com|microsoftonline\.us|okta\.com|oktapreview\.com|okta-emea\.com|okta-gov\.com|onelogin\.com|pingone\.com|pingidentity\.com|auth0\.com)$/;
+
+function httpsUrl(value, { allowPath = true } = {}) {
+  if (typeof value !== 'string' || value.length > 2048) return null;
+  let url;
+  try { url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(value) ? value : 'https://' + value); } catch { return null; }
+  if (url.protocol !== 'https:' || url.username || url.password || url.port || url.search
+      || (url.hash && url.hash !== '#' && url.hash !== '#/') || (!allowPath && url.pathname !== '/')) return null;
+  url.hash = '';
+  return url;
+}
+
+// Validates one login choice. Accepts camelCase (profiles.json) and snake_case (request body) keys.
+export function normalizeAuth(input, { allowApiKey = false } = {}) {
+  const invalid = () => new ApiError(400, 'invalid_login');
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw invalid();
+  const get = (camel, snake) => input[camel] ?? input[snake];
+  const method = input.method;
+  if (method === 'api-key') {
+    if (!allowApiKey || !/^[A-Z][A-Z0-9_]*$/.test(input.keyEnv ?? '')) throw invalid();
+    return { method, keyEnv: input.keyEnv };
+  }
+  if (!loginMethods.has(method)) throw invalid();
+  const auth = { method };
+  const region = get('region', 'region');
+  if (region !== undefined && (typeof region !== 'string' || !regionPattern.test(region))) throw invalid();
+  if (method === 'identity-center') {
+    // Any IAM Identity Center start URL, including a custom alias (https://<alias>.awsapps.com/start) or GovCloud.
+    const start = httpsUrl(get('startUrl', 'start_url'));
+    if (!start || !region) throw invalid();
+    Object.assign(auth, { startUrl: start.href, region });
+  } else if (method === 'kiro-sso') {
+    const start = httpsUrl(get('startUrl', 'start_url'));
+    if (!start || !/^kiro\.dev$/.test(start.hostname) || !/^\/start\/K-[a-z0-9_-]+\/?$/i.test(start.pathname)) {
+      throw invalid();
+    }
+    auth.startUrl = start.href;
+  } else if (method === 'external-idp') {
+    const email = get('email', 'email');
+    if (typeof email !== 'string' || !emailPattern.test(email)) throw invalid();
+    auth.email = email;
+    if (region) auth.region = region;
+  } else if (region !== undefined) {
+    throw invalid();
+  }
+  const portal = get('portalUrl', 'portal_url');
+  if (portal !== undefined) {
+    const url = httpsUrl(portal);
+    if (!url || !['external-idp', 'kiro-sso'].includes(method)) throw invalid();
+    auth.portalUrl = url.href;
+  }
+  const hosts = get('deviceHosts', 'device_hosts');
+  if (hosts !== undefined) {
+    if (!Array.isArray(hosts) || hosts.length > 8 || hosts.some((host) => typeof host !== 'string' || !hostPattern.test(host))) {
+      throw invalid();
+    }
+    auth.deviceHosts = hosts.map((host) => host.toLowerCase());
+  }
+  return auth;
+}
+
+export function loginEnv(env, auth) {
+  return auth.portalUrl ? { ...env, KIRO_AUTH_PORTAL_URL: auth.portalUrl } : env;
+}
+
 export function loginArgs(auth) {
   const args = ['login', '--use-device-flow'];
   if (auth.method === 'identity-center') {
     return [...args, '--license', 'pro', '--identity-provider', auth.startUrl, '--region', auth.region];
   }
   if (auth.method === 'kiro-sso') return [...args, '--identity-provider', auth.startUrl];
+  if (auth.method === 'external-idp') {
+    return [...args, '--identity-provider', auth.email, ...(auth.region ? ['--region', auth.region] : [])];
+  }
   return auth.method === 'builder-id' ? [...args, '--license', 'free'] : [...args, '--social', auth.method];
 }
 
-export function deviceChallenge(output) {
+export function deviceChallenge(output, auth = {}) {
+  const extra = new Set([...(auth.deviceHosts ?? []), auth.portalUrl && new URL(auth.portalUrl).hostname].filter(Boolean));
   const urls = [];
   for (const match of output.matchAll(/https:\/\/[^\s<>"']+/gi)) {
     try {
       const url = new URL(match[0].replace(/[).,;]+$/, ''));
-      if (!/(?:^|\.)(?:signin\.aws|aws\.amazon\.com|awsapps\.com|amazonaws\.com|amazonaws-us-gov\.com|kiro\.dev|github\.com|google\.com)$/.test(url.hostname)
+      if (!(deviceHostPattern.test(url.hostname) || extra.has(url.hostname))
           || url.username || url.password || url.port) continue;
       urls.push({ url, named: /open this url:\s*$/i.test(output.slice(Math.max(0, match.index - 50), match.index)) });
     } catch {}
   }
-  const code = /(?:user code|one-time code|verification code|device code|confirm the following code|enter (?:the|this) code|code:)\s*[:\n ]*([A-Z0-9]{4}-[A-Z0-9]{4})\b/i.exec(output)?.[1];
+  // Identity providers such as Entra ID print codes without a dash; skip plain words caught by the /i flag.
+  const code = [...output.matchAll(/(?:user code|one-time code|verification code|device code|confirm the following code|enter (?:the|this) code|code:)\s*[:\n ]*([A-Z0-9]{4}-[A-Z0-9]{4}|[A-Z0-9]{6,12})\b/gi)]
+    .map((match) => match[1]).find((value) => value.includes('-') || value === value.toUpperCase());
   const verification = (urls.find(({ url }) => url.searchParams.has('user_code') || url.searchParams.has('userCode'))
     ?? urls.find(({ named }) => named)
     ?? urls.find(({ url }) => /device|activate|login|authorize|verify/i.test(url.pathname + url.hash)))?.url;
@@ -195,7 +271,12 @@ export function parseWhoami(result) {
     if (info.account === null) return { status: 'signed_out' };
     const type = info.accountType ?? info.authType;
     if (typeof type === 'string' && type) {
-      return { status: 'signed_in', credential: /api.?key/i.test(type) ? 'api_key' : 'stored_login' };
+      const identity = { status: 'signed_in', credential: /api.?key/i.test(type) ? 'api_key' : 'stored_login' };
+      if (/^[A-Za-z0-9_-]{1,64}$/.test(type)) identity.account_type = type;
+      const start = httpsUrl(info.startUrl);
+      if (start) identity.start_url = start.href;
+      if (typeof info.region === 'string' && regionPattern.test(info.region)) identity.region = info.region;
+      return identity;
     }
   }
   const output = stripVTControlCharacters(result.stdout + '\n' + result.stderr);

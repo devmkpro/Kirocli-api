@@ -5,11 +5,21 @@
     "auth": { "method": "builder-id" }
   },
   {
+    "id": "google",
+    "tokenEnv": "GATEWAY_TOKEN_GOOGLE",
+    "auth": { "method": "google" }
+  },
+  {
+    "id": "github",
+    "tokenEnv": "GATEWAY_TOKEN_GITHUB",
+    "auth": { "method": "github" }
+  },
+  {
     "id": "equipe",
     "tokenEnv": "GATEWAY_TOKEN_EQUIPE",
     "auth": {
       "method": "identity-center",
-      "startUrl": "https://example.awsapps.com/start",
+      "startUrl": "https://minha-empresa.awsapps.com/start",
       "region": "us-east-1"
     }
   },
@@ -17,6 +27,16 @@
     "id": "organizacao-kiro",
     "tokenEnv": "GATEWAY_TOKEN_ORGANIZACAO_KIRO",
     "auth": { "method": "kiro-sso", "startUrl": "https://kiro.dev/start/K-exemplo" }
+  },
+  {
+    "id": "organizacao-email",
+    "tokenEnv": "GATEWAY_TOKEN_ORGANIZACAO_EMAIL",
+    "auth": {
+      "method": "external-idp",
+      "email": "voce@minha-empresa.com",
+      "region": "us-east-1",
+      "deviceHosts": ["sso.minha-empresa.com"]
+    }
   },
   {
     "id": "ci",
