@@ -1,11 +1,12 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { readdir, readFile, writeFile, rename, rm, stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { isIP } from 'node:net';
 import { join, resolve } from 'node:path';
 import {
   agentName, ApiError, applySettings, deviceChallenge, efforts, loginArgs, loginEnv, minimumCliVersion, normalizeAuth,
   parseCatalog, parseCompletion, parseVersion, parseWhoami, prepareProfile, providerError, publicTurnEvent, runCli,
-  versionAtLeast,
+  stopAllCli, versionAtLeast,
 } from './kiro.mjs';
 
 const hash = (content) => createHash('sha256').update(content).digest();
@@ -16,6 +17,9 @@ const cli = [process.env.KIRO_API_CLI || 'kiro-cli'];
 const root = resolve(process.env.KIRO_API_STATE_DIR || '.state');
 const profilesPath = resolve(process.env.KIRO_API_PROFILES || 'profiles.json');
 const port = Number(process.env.KIRO_API_PORT ?? 8080);
+// Loopback by default. A container sets 0.0.0.0 and limits exposure with its port mapping.
+const host = process.env.KIRO_API_HOST || '127.0.0.1';
+if (!isIP(host)) throw new Error('Invalid API configuration');
 const maxTurns = Number(process.env.KIRO_API_MAX_CONCURRENCY ?? 4);
 const turnTimeout = Number(process.env.KIRO_API_TURN_TIMEOUT_MS ?? 180_000);
 if (!Number.isInteger(port) || port < 0 || port > 65535
@@ -70,7 +74,8 @@ async function getCatalog(profile, signal) {
   if (profile.catalog?.expires > Date.now()) return profile.catalog.data;
   const result = await runCli(cli, profile, ['chat', '--list-models', '--format', 'json'], { signal });
   const data = parseCatalog(result);
-  profile.catalog = { expires: Date.now() + 60_000, data };
+  // Each refresh spawns the CLI before the turn; the account catalog rarely changes within minutes.
+  profile.catalog = { expires: Date.now() + 600_000, data };
   return data;
 }
 
@@ -372,4 +377,14 @@ const server = createServer({ requestTimeout: 20_000, headersTimeout: 10_000, ma
 });
 
 server.maxConnections = 64;
-server.listen(port, '127.0.0.1', () => console.log('Kiro API listening at', server.address().port));
+server.listen(port, host, () => console.log('Kiro API listening at', server.address().port));
+
+// docker stop and systemd send SIGTERM; stop accepting requests and let the CLI process groups end with the process.
+for (const signal of ['SIGTERM', 'SIGINT']) {
+  process.once(signal, () => {
+    server.close();
+    server.closeAllConnections();
+    stopAllCli();
+    process.exit(0);
+  });
+}

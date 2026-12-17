@@ -74,6 +74,18 @@ export async function prepareProfile(root, profile, { turnTimeoutMs = 180_000 } 
   return { ...profile, cwd, env };
 }
 
+const running = new Set();
+
+// Kills every CLI process group still running; used on shutdown because detached groups outlive the API.
+export function stopAllCli() {
+  for (const child of running) {
+    try {
+      if (process.platform !== 'win32' && child.pid) process.kill(-child.pid, 'SIGKILL');
+      else child.kill('SIGKILL');
+    } catch {}
+  }
+}
+
 export async function runCli(command, profile, args, { input, timeoutMs = 20_000, signal, onOutput, onStdoutLine } = {}) {
   if (signal?.aborted) throw new ApiError(499, 'client_disconnected');
   return new Promise((resolve, reject) => {
@@ -86,6 +98,7 @@ export async function runCli(command, profile, args, { input, timeoutMs = 20_000
       windowsHide: true,
       shell: false,
     });
+    running.add(child);
     let failure;
     let bytes = 0;
     const output = { stdout: [], stderr: [] };
@@ -127,6 +140,7 @@ export async function runCli(command, profile, args, { input, timeoutMs = 20_000
     child.stdin.end(input);
     child.once('error', () => stop(new ApiError(503, 'kiro_cli_unavailable')));
     child.once('close', (code) => {
+      running.delete(child);
       clearTimeout(timer);
       signal?.removeEventListener('abort', abort);
       if (failure) reject(failure);

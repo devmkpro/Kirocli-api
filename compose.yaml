@@ -1,0 +1,33 @@
+services:
+  kiro-api:
+    build:
+      context: .
+      args:
+        KIRO_CLI_VERSION: ${KIRO_CLI_VERSION:-3.11.1}
+    image: kiro-api:local
+    init: true
+    restart: unless-stopped
+    # Gateway tokens (GATEWAY_TOKEN_*) and, when used, Kiro API keys. Copy env.example to .env.
+    env_file: .env
+    environment:
+      KIRO_API_MAX_CONCURRENCY: ${KIRO_API_MAX_CONCURRENCY:-4}
+      KIRO_API_TURN_TIMEOUT_MS: ${KIRO_API_TURN_TIMEOUT_MS:-180000}
+    # Published on the host loopback only. Use an SSH tunnel or a private HTTPS proxy for remote access.
+    ports:
+      - "127.0.0.1:${KIRO_API_HOST_PORT:-8080}:8080"
+    volumes:
+      - kiro-api-state:/data
+      - ./profiles.json:/config/profiles.json:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    stop_grace_period: 10s
+
+volumes:
+  # Logins, Kiro CLI conversations and session mappings for every profile. Treat as private data.
+  kiro-api-state:

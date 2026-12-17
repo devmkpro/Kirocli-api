@@ -42,6 +42,20 @@ Para executar localmente em Linux ou WSL, exporte as variáveis dos perfis e exe
 
 Veja [como iniciar e parar a API](docs/COMO-RODAR.md) e importe a [coleção do Postman](docs/Kiro%20API.postman_collection.json).
 
+### Docker e Compose
+
+A imagem inclui Node.js 22 e o Kiro CLI na versão de `KIRO_CLI_VERSION` (padrão 3.11.1). O serviço roda como usuário sem privilégios, com sistema de arquivos somente leitura, sem capabilities e publicado só em `127.0.0.1`.
+
+1. Crie `profiles.json` a partir de `profiles.example.json`.
+2. Copie `env.example` para `.env` e preencha um token por perfil, com o nome definido em `tokenEnv`. Gere cada token com `openssl rand -hex 32`. O `.env` não entra no git.
+3. Execute `docker compose up -d --build` e confira com `curl -fsS http://127.0.0.1:8080/healthz`.
+
+Os logins, as conversas e as sessões ficam no volume `kiro-api-state`, montado em `/data`. Por isso, um `docker compose down` mantém os logins e `docker compose down -v` apaga tudo. Esse volume é separado do estado do WSL e do systemd, e cada perfil precisa entrar de novo pelo `POST /v1/auth/device`. Use uma instância da API por volume. Para outra porta no host, defina `KIRO_API_HOST_PORT` no `.env`. Para atualizar o CLI, mude `KIRO_CLI_VERSION` e rode `docker compose build`.
+
+Sem compose: `docker build -t kiro-api:local .` e depois `docker run -d --init --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges -p 127.0.0.1:8080:8080 --env-file .env -v kiro-api-state:/data -v "$PWD/profiles.json:/config/profiles.json:ro" kiro-api:local`.
+
+O contêiner usa `KIRO_API_HOST=0.0.0.0` para receber conexões da porta publicada. Fora do Docker, o padrão continua `127.0.0.1`. Diferente da unidade systemd, o Docker não bloqueia o endereço de metadados da instância. Numa EC2, exija IMDSv2 com limite de saltos 1 para que o contêiner não alcance as credenciais da instância.
+
 ## API
 
 Passe `Authorization: Bearer $TOKEN` nas rotas `/v1/*`. O token identifica o perfil. Use `Content-Type: application/json` ao enviar um turno.
@@ -88,4 +102,4 @@ Na inicialização, o serviço exige Kiro CLI 3.11.0 ou mais recente e grava nas
 4. Instale [a unidade systemd](deploy/kiro-api.service) com `sudo install -m 0644 deploy/kiro-api.service /etc/systemd/system/kiro-api.service`, execute `sudo systemctl daemon-reload` e `sudo systemctl enable --now kiro-api`.
 5. Verifique `/healthz`, depois `/v1/auth` e `/v1/models` com o token de cada conta. Use um túnel SSH ou AWS SSM para acessar a porta local. Para ter um endereço HTTP remoto, use um proxy HTTPS em rede privada com acesso restrito e sem registro de cabeçalhos de autenticação ou corpos.
 
-A unidade mantém o estado em `/var/lib/kiro-api`. Use uma instância da API por diretório de estado. `KIRO_API_MAX_CONCURRENCY` limita o total de operações ativas (padrão 4). `KIRO_API_TURN_TIMEOUT_MS` define o prazo de um turno (padrão 180000 ms). Configure o timeout do proxy acima desse valor se usar proxy.
+A unidade mantém o estado em `/var/lib/kiro-api`. Use uma instância da API por diretório de estado. `KIRO_API_HOST` define o endereço de escuta (padrão `127.0.0.1`). `KIRO_API_MAX_CONCURRENCY` limita o total de operações ativas (padrão 4). `KIRO_API_TURN_TIMEOUT_MS` define o prazo de um turno (padrão 180000 ms). Configure o timeout do proxy acima desse valor se usar proxy.

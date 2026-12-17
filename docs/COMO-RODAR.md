@@ -18,7 +18,21 @@ curl.exe -fsS http://127.0.0.1:8080/healthz
 
 O retorno esperado é `{"status":"ok"}`. Para parar a API, pressione **Ctrl+C** no terminal onde ela está rodando.
 
+Para rodar em segundo plano, sem deixar um terminal aberto, use `wsl.exe -d Ubuntu -e bash /mnt/c/Users/devmk/Desktop/Kiro-api/deploy/start-background.sh`. A saída fica em `~/.local/share/kiro-api/api.log` no Ubuntu. Para parar, use `wsl.exe -d Ubuntu -e pkill -f Kiro-api/server.mjs`.
+
 Se já estiver no Ubuntu ou WSL, execute `bash deploy/start-local.sh` na pasta do projeto. Para instalar como serviço em um VPS, siga a seção [VPS ou EC2](../README.md#vps-ou-ec2).
+
+## Iniciar com Docker
+
+Com o Docker Desktop aberto, rode na pasta do projeto:
+
+```powershell
+Copy-Item env.example .env   # preencha GATEWAY_TOKEN_AWS e GATEWAY_TOKEN_KIRO
+docker compose up -d --build
+curl.exe -fsS http://127.0.0.1:8080/healthz
+```
+
+Use a porta 8080 só para um modo por vez. Se a API do WSL estiver rodando, pare essa API antes ou defina `KIRO_API_HOST_PORT=8081` no `.env`. Os logins do Docker ficam no volume `kiro-api-state`, separados dos logins do WSL, então cada perfil precisa entrar de novo. Para ver os logs, use `docker compose logs -f`. Para parar, use `docker compose down`. Detalhes na seção [Docker e Compose](../README.md#docker-e-compose).
 
 ## Usar no Postman
 
