@@ -1,0 +1,34 @@
+[Unit]
+Description=Private Kiro software development automation API
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=kiro-api
+Group=kiro-api
+WorkingDirectory=/opt/kiro-api
+Environment=KIRO_API_STATE_DIR=/var/lib/kiro-api
+Environment=KIRO_API_PROFILES=/etc/kiro-api/profiles.json
+Environment=KIRO_API_CLI=/usr/local/bin/kiro-cli
+EnvironmentFile=/etc/kiro-api/kiro-api.env
+ExecStart=/usr/bin/node /opt/kiro-api/server.mjs
+StateDirectory=kiro-api
+StateDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+TimeoutStopSec=10s
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+CapabilityBoundingSet=
+IPAddressDeny=169.254.169.254/32 fd00:ec2::254/128
+TasksMax=128
+
+[Install]
+WantedBy=multi-user.target

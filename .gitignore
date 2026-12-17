@@ -1,0 +1,8 @@
+profiles.json
+.env
+.env.*
+.state/
+node_modules/
+.claude/*
+.codebrain/*
+.gemini/*

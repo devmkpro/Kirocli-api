@@ -1,0 +1,222 @@
+{
+  "info": {
+    "name": "Kiro API local — Guia completo",
+    "description": "Selecione o ambiente AWS ou Kiro. Inicie o login, consulte o link e o código, autorize no navegador e confirme que o perfil está conectado. Depois liste os modelos e envie um turno. O token fica no ambiente local.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{gateway_token}}",
+        "type": "string"
+      }
+    ]
+  },
+  "item": [
+    {
+      "name": "Saúde",
+      "request": {
+        "method": "GET",
+        "url": "{{base_url}}/healthz",
+        "auth": {
+          "type": "noauth"
+        }
+      }
+    },
+    {
+      "name": "Estado do login",
+      "request": {
+        "method": "GET",
+        "url": "{{base_url}}/v1/auth",
+        "description": "Confirme que o perfil selecionado está signed_in antes de listar modelos ou enviar uma mensagem."
+      }
+    },
+    {
+      "name": "Iniciar login",
+      "request": {
+        "method": "POST",
+        "url": "{{base_url}}/v1/auth/device",
+        "description": "Inicia um login pelo navegador para o perfil escolhido. Esta requisição não tem corpo."
+      }
+    },
+    {
+      "name": "Consultar link e código",
+      "request": {
+        "method": "GET",
+        "url": "{{base_url}}/v1/auth/device",
+        "description": "Enquanto estiver pending, consulte novamente até receber verification_url e user_code. Abra o link e confirme o código no navegador."
+      }
+    },
+    {
+      "name": "Cancelar tentativa de login",
+      "request": {
+        "method": "DELETE",
+        "url": "{{base_url}}/v1/auth/device",
+        "description": "Cancela a tentativa de login em andamento. Use para interromper o fluxo de dispositivo."
+      }
+    },
+    {
+      "name": "Sair da conta do perfil",
+      "request": {
+        "method": "DELETE",
+        "url": "{{base_url}}/v1/auth",
+        "description": "Encerra o login do CLI para este perfil. Execute antes de iniciar uma nova autenticação quando for necessário trocar o login salvo."
+      }
+    },
+    {
+      "name": "Listar modelos",
+      "request": {
+        "method": "GET",
+        "url": "{{base_url}}/v1/models"
+      }
+    },
+    {
+      "name": "Enviar mensagem",
+      "request": {
+        "method": "POST",
+        "url": "{{base_url}}/v1/runs",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"model\": \"{{model}}\",\n  \"prompt\": \"Responda apenas OK.\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "if (pm.response.code === 200) {",
+              "  const sessionId = pm.response.json().session_id;",
+              "  if (sessionId) pm.environment.set('session_id', sessionId);",
+              "}"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Continuar conversa",
+      "request": {
+        "method": "POST",
+        "url": "{{base_url}}/v1/runs",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"session_id\": \"{{session_id}}\",\n  \"model\": \"{{model}}\",\n  \"prompt\": \"Continue a conversa.\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "Status do serviço",
+      "request": {
+        "method": "GET",
+        "url": "{{base_url}}/v1/status",
+        "description": "Mostra a versão do Kiro CLI, se o perfil está ocupado, as operações ativas, o limite de concorrência e o prazo de um turno."
+      }
+    },
+    {
+      "name": "Enviar mensagem com esforço",
+      "request": {
+        "method": "POST",
+        "url": "{{base_url}}/v1/runs",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "description": "O campo effort aceita low, medium, high, xhigh ou max. Os níveis suportados dependem do modelo.",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"model\": \"{{model}}\",\n  \"effort\": \"high\",\n  \"prompt\": \"Responda apenas OK.\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "if (pm.response.code === 200) {",
+              "  const sessionId = pm.response.json().session_id;",
+              "  if (sessionId) pm.environment.set('session_id', sessionId);",
+              "}"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Enviar mensagem em streaming",
+      "request": {
+        "method": "POST",
+        "url": "{{base_url}}/v1/runs",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Accept",
+            "value": "text/event-stream"
+          }
+        ],
+        "description": "Recebe eventos progress, text_delta e, ao final, done com o resultado. Uma falha após o início termina com o evento error.",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"model\": \"{{model}}\",\n  \"prompt\": \"Responda apenas OK.\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "Listar sessões",
+      "request": {
+        "method": "GET",
+        "url": "{{base_url}}/v1/sessions",
+        "description": "Lista as sessões do perfil, da mais recente para a mais antiga, com model, created_at e updated_at."
+      }
+    },
+    {
+      "name": "Apagar sessão",
+      "request": {
+        "method": "DELETE",
+        "url": "{{base_url}}/v1/sessions/{{session_id}}",
+        "description": "Apaga a conversa no Kiro CLI e o registro local da sessão em session_id. A exclusão não pode ser desfeita."
+      }
+    }
+  ]
+}

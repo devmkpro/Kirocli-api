@@ -1,0 +1,26 @@
+[
+  {
+    "id": "builder",
+    "tokenEnv": "GATEWAY_TOKEN_BUILDER",
+    "auth": { "method": "builder-id" }
+  },
+  {
+    "id": "equipe",
+    "tokenEnv": "GATEWAY_TOKEN_EQUIPE",
+    "auth": {
+      "method": "identity-center",
+      "startUrl": "https://example.awsapps.com/start",
+      "region": "us-east-1"
+    }
+  },
+  {
+    "id": "organizacao-kiro",
+    "tokenEnv": "GATEWAY_TOKEN_ORGANIZACAO_KIRO",
+    "auth": { "method": "kiro-sso", "startUrl": "https://kiro.dev/start/K-exemplo" }
+  },
+  {
+    "id": "ci",
+    "tokenEnv": "GATEWAY_TOKEN_CI",
+    "auth": { "method": "api-key", "keyEnv": "KIRO_CI_KEY" }
+  }
+]
